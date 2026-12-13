@@ -4,7 +4,7 @@ on:
     - cron: '0 20 * * *'      # 04:00 Asia/Shanghai (UTC+8)
   workflow_dispatch:
 
-permissions: {}                # sync uses PAT, not GITHUB_TOKEN
+permissions: {}
 
 concurrency:
   group: sync-all-forks
@@ -24,7 +24,7 @@ jobs:
             --jq '.[] | select(.fork==true and .archived==false) | "\(.name)\t\(.default_branch)"' \
             > /tmp/forks.tsv
           echo "Forks to process:"; cat /tmp/forks.tsv; echo
-          fail=0
+          changed=(); unchanged=(); diverged=(); errored=()
           while IFS=$'\t' read -r name branch; do
             [ -z "$name" ] && continue
             echo "==> $ORG/$name ($branch)"
@@ -36,13 +36,42 @@ jobs:
               -d "$(jq -nc --arg b "$branch" '{branch:$b}')" \
               "https://api.github.com/repos/$ORG/$name/merge-upstream")
             msg=$(jq -r '.message // .error // empty' /tmp/r.json 2>/dev/null)
-            case "$code" in
-              200) echo "    OK($code): $msg" ;;
-              409) echo "    DIVERGED($code): $msg - needs manual resolution, skipped" ;;
-              *)   echo "    ERROR($code): $msg"; fail=1 ;;
-            esac
+            mt=$(jq -r '.merge_type // empty' /tmp/r.json 2>/dev/null)
+            if [ "$code" = "200" ]; then
+              if [ "$mt" = "fast-forward" ] || [ "$mt" = "merge" ] || echo "$msg" | grep -qiE 'fast-forward|merged'; then
+                echo "    [变更] $msg"; changed+=("$name")
+              else
+                echo "    [未变更] $msg"; unchanged+=("$name")
+              fi
+            elif [ "$code" = "409" ]; then
+              echo "    [分叉-跳过] $msg"; diverged+=("$name")
+            else
+              echo "    [错误 $code] $msg"; errored+=("$name")
+            fi
           done < /tmp/forks.tsv
-          exit $fail
+
+          c_changed=${#changed[@]}; c_unchanged=${#unchanged[@]}
+          c_diverged=${#diverged[@]}; c_error=${#errored[@]}
+          S_CHANGED="${changed[*]:-无}"; S_UNCHANGED="${unchanged[*]:-无}"
+          S_DIVERGED="${diverged[*]:-无}"; S_ERROR="${errored[*]:-无}"
+          echo ""
+          echo "==================== 同步结果汇总 ===================="
+          echo "变更   (${c_changed}) : ${S_CHANGED}"
+          echo "未变更 (${c_unchanged}) : ${S_UNCHANGED}"
+          echo "分叉   (${c_diverged}) : ${S_DIVERGED}"
+          echo "错误   (${c_error}) : ${S_ERROR}"
+          echo "======================================================"
+          {
+            echo "## Sync all forks — 运行成功"
+            echo ""
+            echo "| 状态 | 数量 | 仓库 |"
+            echo "| --- | --- | --- |"
+            echo "| ✅ 变更 | ${c_changed} | ${S_CHANGED} |"
+            echo "| ➖ 未变更 | ${c_unchanged} | ${S_UNCHANGED} |"
+            echo "| ⚠️ 分叉(跳过) | ${c_diverged} | ${S_DIVERGED} |"
+            echo "| ❌ 错误 | ${c_error} | ${S_ERROR} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          [ "$c_error" -eq 0 ]
 
   keepalive:
     if: github.event_name == 'schedule'
