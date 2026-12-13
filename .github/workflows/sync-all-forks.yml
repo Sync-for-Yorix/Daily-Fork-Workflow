@@ -15,6 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Enumerate forks and merge-upstream each
+        id: sync
         env:
           GH_TOKEN: ${{ secrets.SYNC_PAT }}
           ORG: Sync-for-Yorix
@@ -71,7 +72,20 @@ jobs:
             echo "| ⚠️ 分叉(跳过) | ${c_diverged} | ${S_DIVERGED} |"
             echo "| ❌ 错误 | ${c_error} | ${S_ERROR} |"
           } >> "$GITHUB_STEP_SUMMARY"
+          if printf '%s\n' "${changed[@]}" | grep -qx 'Cloud-Mail'; then
+            echo "cloud_mail=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "cloud_mail=false" >> "$GITHUB_OUTPUT"
+          fi
           [ "$c_error" -eq 0 ]
+
+      - name: Trigger Cloud-Mail deploy when changed
+        if: steps.sync.outputs.cloud_mail == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.DISPATCH_PAT }}
+        run: |
+          echo "Cloud-Mail 有变更，触发官方 Deploy 工作流"
+          gh workflow run deploy-cloudflare.yml --repo Sync-for-Yorix/Cloud-Mail --ref main
 
   keepalive:
     if: github.event_name == 'schedule'
